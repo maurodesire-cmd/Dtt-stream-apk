@@ -39,6 +39,19 @@
         ::-webkit-scrollbar-track { background: rgba(17, 24, 39, 0.4); }
         ::-webkit-scrollbar-thumb { background: rgba(75, 85, 99, 0.6); border-radius: 9999px; }
         .drawer-transition { transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1); }
+        /* Barra superiore a scomparsa (fullscreen) */
+        .header-autohide {
+            position: fixed;
+            top: 0;
+            left: 0;
+            right: 0;
+            transition: transform 0.28s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.25s ease;
+        }
+        .header-autohide.header-hidden {
+            transform: translateY(-100%);
+            opacity: 0;
+            pointer-events: none;
+        }
         /* Focus ben visibile per telecomando Fire TV Stick (D-Pad) */
         button:focus,
         button:focus-visible,
@@ -54,8 +67,8 @@
 </head>
 <body class="bg-tv-bg text-slate-100 font-sans antialiased flex flex-col h-[100dvh] w-full overflow-hidden">
 
-    <!-- Header superiore minimale -->
-    <header class="h-14 bg-tv-surface border-b border-slate-800/80 px-3 sm:px-4 flex items-center justify-between gap-2 shrink-0 z-30">
+    <!-- Header superiore minimale (a scomparsa automatica) -->
+    <header id="appHeader" class="header-autohide h-14 bg-tv-surface/95 backdrop-blur-md border-b border-slate-800/80 px-3 sm:px-4 flex items-center justify-between gap-2 shrink-0 z-30">
         <div class="flex items-center gap-2.5 min-w-0">
             <div class="w-8 h-8 rounded-xl bg-blue-600/20 border border-blue-500/30 flex items-center justify-center text-blue-400 shrink-0">
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
@@ -287,21 +300,19 @@
             let isBuildingList = false;
 
             let channels = [];
-            let epgData = {}; // key: normalized channel name or id -> array of { start, stop, title, desc }
-            let epgChannelNames = {}; // id -> normalized name
+            let epgData = {};
+            let epgChannelNames = {};
             let epgUrl = EPG_PRESET_URL;
             let currentChannel = null;
             let hls = null;
             let searchQuery = '';
             let lastWorkingRaiUrl = '';
-            try {
-                lastWorkingRaiUrl = localStorage.getItem(KEY_WORKING_RAI) || '';
-                epgUrl = localStorage.getItem(KEY_EPG_URL) || EPG_PRESET_URL;
-            } catch (_) {}
+            let headerHideTimer = null;
 
             const $ = (id) => document.getElementById(id);
 
             const ui = {
+                header: $('appHeader'),
                 video: $('videoPlayer'),
                 headerSubtitle: $('headerSubtitle'),
                 idleOverlay: $('idleOverlay'),
@@ -331,14 +342,37 @@
                 epgModalFeedback: $('epgModalFeedback')
             };
 
+            function showHeader() {
+                if (!ui.header) return;
+                ui.header.classList.remove('header-hidden');
+                if (headerHideTimer) clearTimeout(headerHideTimer);
+                headerHideTimer = setTimeout(() => {
+                    const modalOpen = !ui.modal.classList.contains('hidden') || !ui.epgModal.classList.contains('hidden');
+                    const drawerOpen = window.innerWidth < 1024 && !ui.sidebar.classList.contains('translate-x-full');
+                    const idleVisible = !ui.idleOverlay.classList.contains('hidden');
+                    const errorVisible = !ui.errorOverlay.classList.contains('hidden');
+                    const headerFocused = ui.header.contains(document.activeElement);
+                    if (!modalOpen && !drawerOpen && !idleVisible && !errorVisible && !headerFocused && currentChannel) {
+                        ui.header.classList.add('header-hidden');
+                    }
+                }, 4000);
+            }
+
+            try {
+                lastWorkingRaiUrl = localStorage.getItem(KEY_WORKING_RAI) || '';
+                epgUrl = localStorage.getItem(KEY_EPG_URL) || EPG_PRESET_URL;
+            } catch (_) {}
+
             function openDrawer() {
                 ui.sidebar.classList.remove('translate-x-full');
                 ui.drawerBackdrop.classList.remove('hidden');
+                showHeader();
             }
 
             function closeDrawer() {
                 ui.sidebar.classList.add('translate-x-full');
                 ui.drawerBackdrop.classList.add('hidden');
+                showHeader();
             }
 
             function destroyHls() {
@@ -454,6 +488,7 @@
                     : ch.name + ' • ' + (ch.group || 'Generali');
                 ui.idleOverlay.classList.add('hidden');
                 ui.errorOverlay.classList.add('hidden');
+                showHeader();
                 renderChannels();
 
                 destroyHls();
@@ -473,6 +508,7 @@
                                 ui.errorTitle.textContent = 'Flusso non disponibile';
                                 ui.errorDesc.textContent = 'Errore di rete o blocco CORS per ' + ch.name + '.';
                                 ui.errorOverlay.classList.remove('hidden');
+                                showHeader();
                             }
                         });
                         hls.loadSource(ch.url);
@@ -483,6 +519,7 @@
                     }
                 } catch (_) {
                     ui.errorOverlay.classList.remove('hidden');
+                    showHeader();
                 }
             }
 
@@ -560,6 +597,7 @@
                     ui.epgModalSubtitle.textContent = 'Nessun canale attivo';
                     ui.epgModalBody.innerHTML = '<p class="text-slate-400 text-center py-6">Seleziona un canale per vedere la programmazione.</p>';
                     ui.epgModal.classList.remove('hidden');
+                    showHeader();
                     return;
                 }
 
@@ -613,6 +651,7 @@
                 }
 
                 ui.epgModal.classList.remove('hidden');
+                showHeader();
             }
 
             async function retuneEpgForCurrentChannel() {
@@ -838,6 +877,21 @@
                 }
             }
 
+            async function probeStream(url, timeoutMs) {
+                const controller = new AbortController();
+                const timer = setTimeout(() => controller.abort(), timeoutMs || 3500);
+                try {
+                    const res = await fetch(url, { method: 'GET', signal: controller.signal });
+                    if (!res.ok) return false;
+                    const text = await res.text();
+                    return text.includes('#EXTM3U') || text.includes('.ts') || text.includes('.m3u8');
+                } catch (_) {
+                    return false;
+                } finally {
+                    clearTimeout(timer);
+                }
+            }
+
             async function buildReliableList() {
                 if (isBuildingList) return;
                 isBuildingList = true;
@@ -873,7 +927,6 @@
                         throw new Error('Nessuna lista raggiungibile');
                     }
 
-                    // Deduplica per URL e poi per nome normalizzato
                     const seenUrls = new Set();
                     const seenNames = new Set();
                     const unique = [];
@@ -927,7 +980,6 @@
                         throw new Error('Nessun flusso ha superato il test CORS del browser');
                     }
 
-                    // Rinumera LCN in modo pulito e salva
                     channels = working.map((ch, idx) => ({
                         id: 'rel-' + (idx + 1),
                         lcn: idx + 1,
@@ -937,7 +989,6 @@
                     }));
                     try { localStorage.setItem(KEY_CHANNELS, JSON.stringify(channels)); } catch (_) {}
 
-                    // Sostituisce subito la lista attiva, azzera la ricerca e avvia il primo canale
                     searchQuery = '';
                     ui.searchInput.value = '';
                     currentChannel = null;
@@ -986,6 +1037,7 @@
             $('nextChannelBtn').addEventListener('click', () => stepChannel(1));
 
             document.addEventListener('keydown', (e) => {
+                showHeader();
                 const active = document.activeElement;
                 const tag = (active && active.tagName) ? active.tagName.toLowerCase() : '';
 
@@ -1044,15 +1096,22 @@
                 }
             });
 
+            ['mousemove', 'touchstart', 'click'].forEach((evt) => {
+                document.addEventListener(evt, showHeader, { passive: true });
+            });
+
             $('openModalBtn').addEventListener('click', () => {
                 ui.modal.classList.remove('hidden');
+                showHeader();
             });
             $('closeModalBtn').addEventListener('click', () => {
                 ui.modal.classList.add('hidden');
+                showHeader();
             });
             $('epgBtn').addEventListener('click', openEpgModal);
             $('closeEpgModalBtn').addEventListener('click', () => {
                 ui.epgModal.classList.add('hidden');
+                showHeader();
             });
             $('retuneEpgBtn').addEventListener('click', retuneEpgForCurrentChannel);
             $('epgPresetBtn').addEventListener('click', () => {
