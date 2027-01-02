@@ -945,10 +945,12 @@
 
                     for (let i = 0; i < unique.length; i += batchSize) {
                         const batch = unique.slice(i, i + batchSize);
+                        const batchReservedNames = new Set();
                         const results = await Promise.all(
                             batch.map(async (ch) => {
                                 const key = normalizeChannelName(ch.name);
-                                if (key && seenNames.has(key)) return null;
+                                if (key && (seenNames.has(key) || batchReservedNames.has(key))) return null;
+                                if (key) batchReservedNames.add(key);
                                 const ok = await probeStream(ch.url, 3200);
                                 if (ok) {
                                     if (key) seenNames.add(key);
@@ -959,15 +961,16 @@
                         );
 
                         results.forEach((r) => {
-                            if (r) {
-                                working.push({
-                                    id: 'rel-' + (working.length + 1),
-                                    lcn: r.lcn || (working.length + 1),
-                                    name: r.name,
-                                    group: r.group || 'Verificati',
-                                    url: r.url
-                                });
-                            }
+                            if (!r) return;
+                            const key = normalizeChannelName(r.name);
+                            if (key && working.some((w) => normalizeChannelName(w.name) === key)) return;
+                            working.push({
+                                id: 'rel-' + (working.length + 1),
+                                lcn: r.lcn || (working.length + 1),
+                                name: r.name,
+                                group: r.group || 'Verificati',
+                                url: r.url
+                            });
                         });
 
                         checked += batch.length;
@@ -980,13 +983,23 @@
                         throw new Error('Nessun flusso ha superato il test CORS del browser');
                     }
 
-                    channels = working.map((ch, idx) => ({
-                        id: 'rel-' + (idx + 1),
-                        lcn: idx + 1,
-                        name: ch.name,
-                        group: ch.group,
-                        url: ch.url
-                    }));
+                    // Deduplica finale di sicurezza sui nomi normalizzati
+                    const finalUnique = [];
+                    const finalSeenNames = new Set();
+                    for (const ch of working) {
+                        const key = normalizeChannelName(ch.name);
+                        if (key && finalSeenNames.has(key)) continue;
+                        if (key) finalSeenNames.add(key);
+                        finalUnique.push({
+                            id: 'rel-' + (finalUnique.length + 1),
+                            lcn: finalUnique.length + 1,
+                            name: ch.name,
+                            group: ch.group,
+                            url: ch.url
+                        });
+                    }
+
+                    channels = finalUnique;
                     try { localStorage.setItem(KEY_CHANNELS, JSON.stringify(channels)); } catch (_) {}
 
                     searchQuery = '';
